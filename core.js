@@ -12,7 +12,7 @@ const dayS=(w,d)=>ALL.filter(s=>s.w===w&&s.d===d),weekS=w=>ALL.filter(s=>s.w===w
 
 /* ---------- saved progress ---------- */
 const KEY='turkce-v1';
-const blank=()=>({v:1,start:null,done:{},parts:{},tests:{},srs:{},xp:0,home:{},missions:{},skill:{},log:{},ghost:'',set:{col:'both',speed:1,sfx:true,voice:''},run:null,at:0});
+const blank=()=>({v:1,start:null,done:{},parts:{},tests:{},srs:{},xp:0,home:{},missions:{},skill:{},log:{},ghost:'',set:{col:'both',speed:1,sfx:true,voice:'',src:'built'},run:null,at:0});
 let S=blank();try{const j=JSON.parse(localStorage.getItem(KEY));if(j&&j.v)S=Object.assign(blank(),j,{set:Object.assign(blank().set,j.set)})}catch(e){}
 let cloud=null,cloudT=0,canSave=true;
 function save(){S.at=Date.now();try{localStorage.setItem(KEY,JSON.stringify(S));canSave=true}catch(e){canSave=false}if(cloud){clearTimeout(cloudT);cloudT=setTimeout(()=>cloud.set({json:JSON.stringify(S),at:S.at}).catch(()=>{}),2500)}}
@@ -45,16 +45,36 @@ function skill(k,ok){const s=S.skill[k]=S.skill[k]||[0,0];s[0]=s[0]*.985+(ok?1:0
 /* ---------- sound ---------- */
 let AC=null;const ac=()=>{try{AC=AC||new (window.AudioContext||webkitAudioContext)();if(AC.state!=='running')AC.resume()}catch(e){}return AC};
 function ping(ok){if(!S.set.sfx||!ac())return;const t=AC.currentTime+.01;(ok?[[1174.7,0,.26],[1760,.09,.24],[2349.3,.09,.1],[3520,.1,.05]]:[[196,0,.2],[155.6,.1,.18]]).forEach(([f,d,g])=>{const o=AC.createOscillator(),v=AC.createGain();o.type=ok?'sine':'triangle';o.frequency.value=f;v.gain.setValueAtTime(0,t+d);v.gain.linearRampToValueAtTime(g,t+d+.008);v.gain.exponentialRampToValueAtTime(.0008,t+d+(ok?1.1:.35));o.connect(v).connect(AC.destination);o.start(t+d);o.stop(t+d+1.2)})}
-let voices=[];const synth=window.speechSynthesis;const loadV=()=>{voices=synth?synth.getVoices().filter(v=>/^tr/i.test(v.lang)):[]};if(synth){loadV();synth.addEventListener?.('voiceschanged',loadV)}
+/* iPhones hand over the voice list late, and Safari often leaves out voices the person downloaded.
+   So: keep checking for a while, and never treat an empty list as proof that Turkish won't play. */
+let voices=[],voicesSettled=false;const synth=window.speechSynthesis;
+const vRank=v=>/premium/i.test(v.voiceURI+v.name)?0:/enhanced/i.test(v.voiceURI+v.name)?1:/eloquence|super-compact/i.test(v.voiceURI)?3:2;
+function loadV(){const n=voices.length;try{voices=synth?synth.getVoices().filter(v=>/^tr\b|^tr[-_]|^tur/i.test(v.lang)).sort((a,b)=>vRank(a)-vRank(b)):[]}catch(e){voices=[]}if(voices.length!==n&&typeof paintVoice==='function')paintVoice()}
+if(synth){loadV();if(synth.addEventListener)synth.addEventListener('voiceschanged',loadV);else synth.onvoiceschanged=loadV;[200,700,1500,3000].forEach(t=>setTimeout(loadV,t))}
+setTimeout(()=>{voicesSettled=true;if(typeof paintVoice==='function')paintVoice()},3300);
 const SAY={slm:'selam',nbr:'naber',tmm:'tamam','tşkler':'teşekkürler',kib:'kendine iyi bak',tv:'televizyon'};
 let CL={},CLIPS=[],playing=null,refLen={};
 const norm=s=>s.toLocaleLowerCase('tr').replace(/['’]/g,'').replace(/[^\p{L}\p{N}\s-]/gu,' ').replace(/\s+/g,' ').trim();
-function hush(){try{synth&&synth.cancel()}catch(e){}if(playing){playing.pause();playing=null}}
-/* plays a real clip if one was added, otherwise the phone's own Turkish voice */
-function say(text,rate=1,done){hush();rate*=S.set.speed;const c=CL[norm(text)];
-  if(c){const a=playing=new Audio(c.url);a.playbackRate=rate;a.onended=()=>{done&&done()};a.play().catch(()=>{});return}
-  if(!synth)return done&&done();loadV();const u=new SpeechSynthesisUtterance(text.split(/(\s+)/).map(w=>{const k=norm(w);return SAY[k]?w.toLocaleLowerCase('tr').replace(k,SAY[k]):w}).join(''));
-  u.lang='tr-TR';const v=voices.find(v=>v.voiceURI===S.set.voice)||voices[0];if(v)u.voice=v;u.rate=rate;let t0=0;u.onstart=()=>t0=performance.now();u.onend=()=>{if(t0)refLen[text]=(performance.now()-t0)/1000*rate;done&&done()};window._u=u;setTimeout(()=>synth.speak(u),30)}
+/* ---------- built-in voice: one MP3 holding every phrase and word, cut up with the index in voice.js ---------- */
+let VB=null,vState=typeof VOICE==='undefined'?'none':'loading',vLoad=null;
+function getVoice(){if(vState==='none'||VB)return;vState='loading';vLoad=fetch('voice.mp3').then(r=>{if(!r.ok)throw 0;return r.arrayBuffer()}).then(b=>{VB=b;vState='ready';if(typeof paintVoice==='function')paintVoice()}).catch(()=>{vState='failed';if(typeof paintVoice==='function')paintVoice()})}
+getVoice();
+const inBuilt=k=>vState!=='none'&&S.set.src!=='phone'&&VOICE[k];
+/* best recording for a line: a real clip if you added one, then the built-in voice */
+function clipOf(text){const k=norm(text),c=CL[k];if(c)return c;const v=inBuilt(k);if(!v||!VB)return null;return{b:new Blob([VB.slice(v[0],v[0]+v[1])],{type:'audio/mpeg'}),d:v[2]/100}}
+// one player, reused, so iPhones let it speak again after the first tap
+const player=new Audio();player.preload='auto';let pUrl='',pDone=null,primed=false;player.onended=()=>{playing=null;const f=pDone;pDone=null;f&&f()};
+const SILENT='data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YQAAAAA=';
+function prime(){if(primed)return;primed=true;if(!playing){player.src=SILENT;player.play().catch(()=>{})}}
+document.addEventListener('pointerup',prime,{once:true,capture:true});
+let busy=false;function hush(){pDone=null;try{if(synth&&(synth.speaking||synth.pending)){busy=true;synth.cancel()}}catch(e){}if(playing){player.pause();playing=null}}
+function say(text,rate=1,done){hush();rate*=S.set.speed;const k=norm(text);
+  if(!CL[k]&&inBuilt(k)&&!VB&&vState==='loading'){const me=playing={};player.pause();vLoad.then(()=>{if(playing===me){playing=null;say(text,rate/S.set.speed,done)}});return}
+  const c=clipOf(text);if(c){primed=true;playing=c;pDone=done||null;if(pUrl)URL.revokeObjectURL(pUrl);player.src=pUrl=URL.createObjectURL(c.b);player.defaultPlaybackRate=player.playbackRate=rate;player.preservesPitch=player.webkitPreservesPitch=true;player.play().catch(()=>{});return}
+  phoneSay(text,k,rate,done)}
+/* the phone's own voice: used if you choose it, or if a line has no recording */
+function phoneSay(text,k,rate,done){if(!synth)return done&&done();loadV();const u=new SpeechSynthesisUtterance(text.split(/(\s+)/).map(w=>{const k=norm(w);return SAY[k]?w.toLocaleLowerCase('tr').replace(k,SAY[k]):w}).join(''));
+  u.lang='tr-TR';const v=voices.find(v=>v.voiceURI===S.set.voice)||voices[0];if(v)u.voice=v;u.rate=rate;let t0=0;u.onstart=()=>t0=performance.now();u.onend=()=>{if(t0)refLen[text]=(performance.now()-t0)/1000*rate;done&&done()};window._u=u;const go=()=>{try{synth.resume()}catch(e){}synth.speak(u)};if(busy){busy=false;setTimeout(go,40)}else go()}
 const paceFor=w=>w<4?.8:w<9?.92:w<15?1.04:1.14; // listening speeds up as weeks go by
 
 /* ---------- showing Turkish ---------- */
@@ -80,7 +100,7 @@ document.addEventListener('keydown',e=>{if((e.key==='Enter'||e.key===' ')&&e.tar
 
 /* ---------- optional pack of real recordings, kept in the browser's database ---------- */
 const idb=f=>new Promise((ok,no)=>{const r=indexedDB.open('turkce-clips',1);r.onupgradeneeded=()=>r.result.createObjectStore('c');r.onerror=()=>no(r.error);r.onsuccess=()=>{const t=r.result.transaction('c','readwrite'),q=f(t.objectStore('c'));t.oncomplete=()=>ok(q&&q.result);t.onerror=()=>no(t.error)}});
-function useClips(list){CLIPS=list.map(c=>({t:c.t,url:URL.createObjectURL(c.b)}));CL={};CLIPS.forEach(c=>CL[norm(c.t)]=c)}
+function useClips(list){CLIPS=list.map(c=>({t:c.t,b:c.b}));CL={};CLIPS.forEach(c=>CL[norm(c.t)]=c)}
 async function loadPack(file){const j=JSON.parse(await file.text());if(!j||!Array.isArray(j.clips))throw Error('not a clip pack');const list=j.clips.filter(c=>typeof c.t==='string'&&typeof c.a==='string').map(c=>{const b=atob(c.a),u=new Uint8Array(b.length);for(let i=0;i<b.length;i++)u[i]=b.charCodeAt(i);return{t:c.t.slice(0,300),b:new Blob([u],{type:/^audio\/[\w.+-]+$/.test(c.m)?c.m:'audio/mpeg'})}});await idb(s=>s.put(list,'pack'));useClips(list);return list.length}
 idb(s=>s.get('pack')).then(l=>{if(l&&l.length)useClips(l)}).catch(()=>{});
 try{navigator.storage&&navigator.storage.persist&&navigator.storage.persist().catch(()=>{})}catch(e){}

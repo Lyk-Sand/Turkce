@@ -12,13 +12,16 @@ const dayS=(w,d)=>ALL.filter(s=>s.w===w&&s.d===d),weekS=w=>ALL.filter(s=>s.w===w
 
 /* ---------- saved progress ---------- */
 const KEY='turkce-v1';
-const blank=()=>({v:1,start:null,done:{},parts:{},tests:{},srs:{},xp:0,home:{},missions:{},skill:{},log:{},ghost:'',set:{col:'both',speed:1,sfx:true,voice:'',src:'built'},run:null,at:0});
-let S=blank();try{const j=JSON.parse(localStorage.getItem(KEY));if(j&&j.v)S=Object.assign(blank(),j,{set:Object.assign(blank().set,j.set)})}catch(e){}
+const blank=()=>({v:2,start:null,done:{},parts:{},warm:{},tests:{},srs:{},xp:0,home:{},missions:{},skill:{},log:{},ghost:'',set:{col:'both',speed:1,sfx:true,voice:'',src:'built',mic:0},run:null,at:0});
+/* Loads any saved progress. Version 1 used every fifth day for the test; now it's a lesson and the test stands on its own. */
+function adopt(j){const o=Object.assign(blank(),j,{set:Object.assign(blank().set,j.set)});if(!(j.v>=2)){for(let w=0;w<WEEKS.length;w++){const i=w*5+4,p=o.parts[i];if(p){o.warm[w]=[p[0]||0,p[1]||0];delete o.parts[i]}}
+  if(o.run&&o.run.type==='part'&&o.run.day%5===4)Object.assign(o.run,{type:'warm',w:o.run.day/5|0});o.v=2}return o}
+let S=blank();try{const j=JSON.parse(localStorage.getItem(KEY));if(j&&j.v)S=adopt(j)}catch(e){}
 let cloud=null,cloudT=0,canSave=true;
 function save(){S.at=Date.now();try{localStorage.setItem(KEY,JSON.stringify(S));canSave=true}catch(e){canSave=false}if(cloud){clearTimeout(cloudT);cloudT=setTimeout(()=>cloud.set({json:JSON.stringify(S),at:S.at}).catch(()=>{}),2500)}}
 // When this runs as a Claude page, progress also follows the account between phone and iPad.
 (async()=>{try{if(!window.claude||!claude.use)return;const db=await claude.use('db'),u=await claude.use('user');if(!db||!u)return;const id=await u.id();if(!id)return;const ref=db.doc('data/users/'+id+'/progress');const sn=await ref.get();if(sn.metadata&&sn.metadata.fromCache)return;
-  const r=sn.exists?sn.data():null;if(r&&r.at>S.at&&$('#run').hidden){S=Object.assign(blank(),JSON.parse(r.json));try{localStorage.setItem(KEY,JSON.stringify(S))}catch(e){}cloud=ref;show(tab)}else{cloud=ref;if(S.start&&(!r||S.at>r.at))save()}}catch(e){}})();
+  const r=sn.exists?sn.data():null;if(r&&r.at>S.at&&$('#run').hidden){S=adopt(JSON.parse(r.json));try{localStorage.setItem(KEY,JSON.stringify(S))}catch(e){}cloud=ref;show(tab)}else{cloud=ref;if(S.start&&(!r||S.at>r.at))save()}}catch(e){}})();
 
 /* ---------- schedule: Monday to Friday, no pauses ---------- */
 const iso=d=>d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0');
@@ -29,7 +32,9 @@ const nice=(s,o={weekday:'long',month:'long',day:'numeric'})=>dt(s).toLocaleDate
 function schedDate(i){let s=S.start,n=-1;for(;;){if(wkd(s)&&++n===i)return s;s=add(s,1)}} // date lesson i falls on
 function due(upTo){let n=0,s=S.start;while(s<=upTo&&n<DAYS){if(wkd(s))n++;s=add(s,1)}return n}
 const doneN=()=>Object.keys(S.done).length;
-function cur(){for(let i=0;i<DAYS;i++)if(!S.done[i])return i;return DAYS}
+const passed=w=>!!(S.tests[w]&&S.tests[w].pass);
+/* where you are: the first unfinished lesson, or the week's test once its five lessons are done */
+function pos(){for(let w=0;w<WEEKS.length;w++){for(let k=0;k<5;k++)if(!S.done[w*5+k])return{w,k,day:w*5+k};if(!passed(w))return{w,test:1}}return null}
 function pace(){const t=today(),d=doneN(),before=due(add(t,-1)),incl=due(t);if(d<before)return{n:before-d,k:'behind'};if(d>incl)return{n:d-incl,k:'ahead'};return{n:0,k:'even',did:d>=incl&&incl>0,wait:incl===0}}
 const log=()=>S.log[today()]=S.log[today()]||{xp:0,a:0,d:0};
 const lvl=x=>Math.floor(Math.sqrt(x/150))+1,lvlAt=l=>150*(l-1)*(l-1);
@@ -43,8 +48,16 @@ const dueS=()=>Object.keys(S.srs).filter(i=>BY[i]&&S.srs[i].d<=today()).sort((a,
 function skill(k,ok){const s=S.skill[k]=S.skill[k]||[0,0];s[0]=s[0]*.985+(ok?1:0);s[1]=s[1]*.985+1}
 
 /* ---------- sound ---------- */
-let AC=null;const ac=()=>{try{AC=AC||new (window.AudioContext||webkitAudioContext)();if(AC.state!=='running')AC.resume()}catch(e){}return AC};
-function ping(ok){if(!S.set.sfx||!ac())return;const t=AC.currentTime+.01;(ok?[[1174.7,0,.26],[1760,.09,.24],[2349.3,.09,.1],[3520,.1,.05]]:[[196,0,.2],[155.6,.1,.18]]).forEach(([f,d,g])=>{const o=AC.createOscillator(),v=AC.createGain();o.type=ok?'sine':'triangle';o.frequency.value=f;v.gain.setValueAtTime(0,t+d);v.gain.linearRampToValueAtTime(g,t+d+.008);v.gain.exponentialRampToValueAtTime(.0008,t+d+(ok?1.1:.35));o.connect(v).connect(AC.destination);o.start(t+d);o.stop(t+d+1.2)})}
+/* Effects are ordinary audio clips, not Web Audio. iPhones quietly pause Web Audio in Home Screen apps,
+   which is why the ding used to go missing and then turn up when the app was reopened. */
+const FXU={},FX={};for(const k in SFX){const b=atob(SFX[k][1]),u=new Uint8Array(b.length);for(let i=0;i<b.length;i++)u[i]=b.charCodeAt(i);FXU[k]=URL.createObjectURL(new Blob([u],{type:SFX[k][0]}))}
+const fxNew=k=>{const a=new Audio();a.preload='auto';a.src=FXU[k];return FX[k]=a};for(const k in SFX)fxNew(k);
+function sound(k){if(!S.set.sfx||!FX[k])return;const a=FX[k];let tried=false;const again=()=>{if(tried)return;tried=true;try{a.pause()}catch(e){}const p=fxNew(k).play();p&&p.catch(()=>{})};
+  try{a.currentTime=0;const p=a.play();p&&p.catch(again)}catch(e){again()}setTimeout(()=>{if(FX[k]===a&&!a.ended&&a.currentTime===0)again()},260)} // didn't start? play a fresh copy
+const ping=ok=>sound(ok?'ok':'no'),quietFx=()=>['part','day'].forEach(k=>FX[k].pause());
+document.addEventListener('visibilitychange',()=>{if(!document.hidden)for(const k in SFX)fxNew(k)});
+/* turns an audio file into samples without needing a live audio engine */
+async function decode(ab){const C=window.OfflineAudioContext||window.webkitOfflineAudioContext;let c;try{c=new C(1,1,22050)}catch(e){c=new C(1,1,44100)}return new Promise((ok,no)=>{const p=c.decodeAudioData(ab,ok,no);if(p&&p.then)p.then(ok,no)})}
 /* iPhones hand over the voice list late, and Safari often leaves out voices the person downloaded.
    So: keep checking for a while, and never treat an empty list as proof that Turkish won't play. */
 let voices=[],voicesSettled=false;const synth=window.speechSynthesis;
@@ -54,10 +67,10 @@ if(synth){loadV();if(synth.addEventListener)synth.addEventListener('voiceschange
 setTimeout(()=>{voicesSettled=true;if(typeof paintVoice==='function')paintVoice()},3300);
 const SAY={slm:'selam',nbr:'naber',tmm:'tamam','tşkler':'teşekkürler',kib:'kendine iyi bak',tv:'televizyon'};
 let CL={},CLIPS=[],playing=null,refLen={};
-const norm=s=>s.toLocaleLowerCase('tr').replace(/['’]/g,'').replace(/[^\p{L}\p{N}\s-]/gu,' ').replace(/\s+/g,' ').trim();
-/* ---------- built-in voice: one MP3 holding every phrase and word, cut up with the index in voice.js ---------- */
+const norm=s=>s.normalize('NFC').toLocaleLowerCase('tr').replace(/\u0307/g,'').replace(/['’‘ʼ`´]/g,'').replace(/[^\p{L}\p{N}\s-]/gu,' ').replace(/\s+/g,' ').trim();
+/* ---------- built-in voice: MP3s holding every phrase and word, cut up with the index in voice.js ---------- */
 let VB=null,vState=typeof VOICE==='undefined'?'none':'loading',vLoad=null;
-function getVoice(){if(vState==='none'||VB)return;vState='loading';vLoad=fetch('voice.mp3').then(r=>{if(!r.ok)throw 0;return r.arrayBuffer()}).then(b=>{VB=b;vState='ready';if(typeof paintVoice==='function')paintVoice()}).catch(()=>{vState='failed';if(typeof paintVoice==='function')paintVoice()})}
+function getVoice(){if(vState==='none'||VB)return;vState='loading';vLoad=Promise.all(VOICE_FILES.map(f=>fetch(f).then(r=>{if(!r.ok)throw 0;return r.arrayBuffer()}))).then(a=>{const u=new Uint8Array(a.reduce((n,b)=>n+b.byteLength,0));let o=0;a.forEach(b=>{u.set(new Uint8Array(b),o);o+=b.byteLength});VB=u.buffer;vState='ready';if(typeof paintVoice==='function')paintVoice()}).catch(()=>{vState='failed';if(typeof paintVoice==='function')paintVoice()})}
 getVoice();
 const inBuilt=k=>vState!=='none'&&S.set.src!=='phone'&&VOICE[k];
 /* best recording for a line: a real clip if you added one, then the built-in voice */
@@ -67,6 +80,7 @@ const player=new Audio();player.preload='auto';let pUrl='',pDone=null,primed=fal
 const SILENT='data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YQAAAAA=';
 function prime(){if(primed)return;primed=true;if(!playing){player.src=SILENT;player.play().catch(()=>{})}}
 document.addEventListener('pointerup',prime,{once:true,capture:true});
+function playBlob(b){hush();primed=true;playing=b;if(pUrl)URL.revokeObjectURL(pUrl);player.src=pUrl=URL.createObjectURL(b);player.defaultPlaybackRate=player.playbackRate=1;player.play().catch(()=>{})}
 let busy=false;function hush(){pDone=null;try{if(synth&&(synth.speaking||synth.pending)){busy=true;synth.cancel()}}catch(e){}if(playing){player.pause();playing=null}}
 function say(text,rate=1,done){hush();rate*=S.set.speed;const k=norm(text);
   if(!CL[k]&&inBuilt(k)&&!VB&&vState==='loading'){const me=playing={};player.pause();vLoad.then(()=>{if(playing===me){playing=null;say(text,rate/S.set.speed,done)}});return}
@@ -94,7 +108,7 @@ function popW(w){const t=w.segs.map(g=>g.s.replace(/^[+~]/,'')).join('');pop(`<d
 function pop(h){$('#popin').innerHTML=h;$('#pop').hidden=$('#veil').hidden=false;$('#pop').scrollTop=0}
 const unpop=()=>{$('#pop').hidden=$('#veil').hidden=true};
 let toastT;function toast(t){const e=$('#toast');e.textContent=t;e.hidden=false;e.style.opacity=1;clearTimeout(toastT);toastT=setTimeout(()=>{e.style.opacity=0;setTimeout(()=>e.hidden=true,300)},2400)}
-document.addEventListener('click',e=>{const b=e.target.closest('[data-say],[data-w],[data-col],[data-close]');ac();if(!b){if(e.target.id==='veil')unpop();return}
+document.addEventListener('click',e=>{const b=e.target.closest('[data-say],[data-w],[data-col],[data-close]');if(!b){if(e.target.id==='veil')unpop();return}
   if(b.dataset.say!==undefined)say(b.dataset.say,+b.dataset.rate||1);else if(b.dataset.w!==undefined)popW(POP[b.dataset.w]);else if(b.dataset.col){S.set.col=b.dataset.col;save();if(!$('#run').hidden)redraw();else show(tab,true)}else unpop()});
 document.addEventListener('keydown',e=>{if((e.key==='Enter'||e.key===' ')&&e.target.dataset&&e.target.dataset.w!==undefined){e.preventDefault();popW(POP[e.target.dataset.w])}if(e.key==='Escape')unpop()});
 
